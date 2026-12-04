@@ -3,7 +3,7 @@ name: Windows RDP via Ngrok
 on:
   schedule:
     # فحص وتشغيل كل ساعة في الدقيقة 17 لتجنب طوابير الدقيقة 0 على جيت هاب
-    # أول ما الأرديبي ينتهي، السيرفر التالي سيبدأ تلقائياً دون الانتظار 6 ساعات
+    # أول ما الأرديبي ينتهي، السيرفر التالي سيبدأ في أقرب ميعاد دون الانتظار 6 ساعات
     - cron: '17 * * * *'
   workflow_dispatch:        # زر التشغيل اليدوي بنقرة واحدة
   push:
@@ -37,10 +37,26 @@ jobs:
         Copy-Item $rclonePath "$env:GITHUB_WORKSPACE\rclone.exe"
 
     - name: Configure Rclone with Mega
+      continue-on-error: true
+      env:
+        MEGA_EMAIL: ${{ secrets.MEGA_EMAIL }}
+        MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
       run: |
-        $obscuredPass = .\rclone.exe obscure "${{ secrets.MEGA_PASSWORD }}"
-        .\rclone.exe config create mymega mega user "${{ secrets.MEGA_EMAIL }}" pass "$obscuredPass"
-        .\rclone.exe mkdir mymega:RDP_Backup
+        if ([string]::IsNullOrWhiteSpace($env:MEGA_EMAIL) -or [string]::IsNullOrWhiteSpace($env:MEGA_PASSWORD)) {
+            Write-Host "ℹ️ Mega credentials not set in secrets. Skipping Mega configuration."
+            exit 0
+        }
+        try {
+            $obscuredPass = (.\rclone.exe obscure -- "$env:MEGA_PASSWORD" | Out-String).Trim()
+            $rcloneDir = Join-Path $env:APPDATA "rclone"
+            New-Item -ItemType Directory -Force -Path $rcloneDir | Out-Null
+            $confContent = "[mymega]`ntype = mega`nuser = $($env:MEGA_EMAIL)`npass = $obscuredPass`n"
+            [System.IO.File]::WriteAllText((Join-Path $rcloneDir "rclone.conf"), $confContent, [System.Text.UTF8Encoding]::new($false))
+            .\rclone.exe mkdir mymega:RDP_Backup
+            Write-Host "✅ Mega configured successfully!"
+        } catch {
+            Write-Warning "⚠️ Mega setup warning: $_"
+        }
 
     - name: Authenticate Ngrok
       run: |
@@ -72,6 +88,7 @@ jobs:
         Set-LocalUser -Name "monged123" -PasswordNeverExpires $true -ErrorAction SilentlyContinue
 
     - name: Restore Previous Work from Mega
+      continue-on-error: true
       run: |
         $savedWork = "C:\Users\Public\Desktop\SavedWork"
         New-Item -ItemType Directory -Force -Path $savedWork | Out-Null
@@ -164,6 +181,7 @@ jobs:
 
     - name: Auto-Save Workspace to Mega & Notify Telegram
       if: always()
+      continue-on-error: true
       run: |
         $savedWork = "C:\Users\Public\Desktop\SavedWork"
         if (Test-Path $savedWork) {
